@@ -1,4 +1,5 @@
 import http from 'node:http';
+import mongoose from 'mongoose';
 import { config } from './config.js';
 import { connectDB } from './db.js';
 import app from './app.js';
@@ -6,6 +7,7 @@ import { initSocket } from './socket/index.js';
 import { User, ensureDefaultCategories, getSettings } from './models/index.js';
 import { recoverLiveBattle } from './services/battleEngine.js';
 import { broadcastState } from './services/broadcast.js';
+import { clearBattleTimer } from './services/timer.js';
 
 async function ensureAdmin() {
   if (await User.exists({})) return;
@@ -24,7 +26,7 @@ async function main() {
   await ensureAdmin();
 
   const server = http.createServer(app);
-  initSocket(server);
+  const io = initSocket(server);
 
   const live = await recoverLiveBattle();
   if (live) console.log(`[recovery] Live battle #${live.battleNumber} restored (phase: ${live.live.phase})`);
@@ -34,7 +36,19 @@ async function main() {
     console.log(`\n  BUZZ OR LOSE – THE ARENA  ·  API + realtime on http://localhost:${config.port}\n`);
   });
 
-  const shutdown = () => server.close(() => process.exit(0));
+  let shuttingDown = false;
+  const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    clearBattleTimer();
+    const force = setTimeout(() => process.exit(0), 5000);
+    force.unref();
+    io.close(() => {
+      server.close(() => {
+        mongoose.disconnect().finally(() => process.exit(0));
+      });
+    });
+  };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
 }

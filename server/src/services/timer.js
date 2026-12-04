@@ -7,18 +7,25 @@ import { runExclusive } from './lock.js';
  */
 let handle = null;
 let onExpire = null;
+let onClear = null;
 
 export const setExpiryHandler = (fn) => {
   onExpire = fn;
 };
 
+export const setClearHandler = (fn) => {
+  onClear = fn;
+};
+
 export function clearBattleTimer() {
   if (handle) clearTimeout(handle);
   handle = null;
+  onClear?.();
 }
 
 export function scheduleTimer(battle) {
-  clearBattleTimer();
+  if (handle) clearTimeout(handle);
+  handle = null;
   const tm = battle?.live?.timer;
   if (!battle || battle.status !== 'active' || !tm?.running || !tm.endsAt) return;
   const endsAt = new Date(tm.endsAt).getTime();

@@ -1,9 +1,15 @@
+import { z } from 'zod';
 import { AppError } from '../utils/errors.js';
 import { runExclusive } from './lock.js';
-import { broadcastState } from './broadcast.js';
+import { broadcastState, runWithDeferredEffects } from './broadcast.js';
 import * as T from './tournamentEngine.js';
 import * as B from './battleEngine.js';
 import * as P from './playoffEngine.js';
+
+const cmdInputSchema = z.object({
+  type: z.string().min(1).max(60),
+  payload: z.record(z.any()).optional(),
+});
 
 /**
  * Every live-event action the host can perform. All of them go through
@@ -61,28 +67,44 @@ export const COMMANDS = {
 };
 
 export async function executeCommand(type, payload, ctx = {}) {
-  const entry = COMMANDS[type];
-  if (!entry) throw new AppError(`Unknown command: ${type}`, 400);
+  const parsed = cmdInputSchema.safeParse({ type, payload });
+  if (!parsed.success) throw new AppError('Invalid command format.', 400);
+  const entry = COMMANDS[parsed.data.type];
+  if (!entry) throw new AppError(`Unknown command: ${parsed.data.type}`, 400);
   const fn = typeof entry === 'function' ? entry : entry.fn;
   const role = typeof entry === 'function' ? null : entry.role;
   const user = ctx.user;
   if (!user || !['admin', 'host'].includes(user.role)) throw new AppError('Not authorized.', 403, 'FORBIDDEN');
   if (role === 'admin' && user.role !== 'admin') throw new AppError('Only an admin can do that.', 403, 'FORBIDDEN');
-  const safePayload = payload && typeof payload === 'object' ? { ...payload } : {};
-  if (type === 'battle.buzz') safePayload.source = 'host';
+  const safePayload = parsed.data.payload ? { ...parsed.data.payload } : {};
+  if (parsed.data.type === 'battle.buzz') safePayload.source = 'host';
 
-  return runExclusive(async () => {
-    const result = await fn(safePayload, ctx);
-    await broadcastState();
-    return result ?? {};
-  });
+  return runExclusive(() =>
+    runWithDeferredEffects(async () => {
+      const result = await fn(safePayload, ctx);
+      await broadcastState();
+      return result ?? {};
+    })
+  );
 }
 
 /** Podium buzzer press — no user, validated by the buzzer key at socket handshake. */
-export function executeDeviceBuzz(side) {
-  return runExclusive(async () => {
-    const r = await B.deviceBuzz({ side });
-    if (r.accepted) await broadcastState();
-    return r;
-  });
+export async function executeDeviceBuzz(side, { onAccepted } = {}) {
+  const claim = B.claimDeviceBuzz(side);
+  if (claim && !claim.accepted) return claim;
+  if (claim?.accepted) {
+    onAccepted?.({ ...claim, serverNow: claim.claimedAt });
+  }
+  return runExclusive(() =>
+    runWithDeferredEffects(async () => {
+      const r = await B.deviceBuzz({
+        side,
+        endsAtMs: claim?.endsAtMs ?? null,
+        battleId: claim?.battleId ?? null,
+        preclaimed: !!claim?.accepted,
+      });
+      if (r.accepted || r.reconcile) await broadcastState();
+      return r;
+    })
+  );
 }

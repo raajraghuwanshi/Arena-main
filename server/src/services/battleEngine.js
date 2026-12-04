@@ -2,9 +2,77 @@ import { Tournament, Battle, Team, Question, AnswerAttempt, getSettings } from '
 import { AppError, assert } from '../utils/errors.js';
 import { idEq, idStr, shuffle, uuid } from '../utils/random.js';
 import { logEvent } from './events.js';
-import { emitFx, emitLeaderboardChanged, broadcastState } from './broadcast.js';
+import { emitFx, emitLeaderboardChanged, broadcastState, runWithDeferredEffects } from './broadcast.js';
 import { requireActive, finalizeChampion } from './tournamentEngine.js';
-import { scheduleTimer, clearBattleTimer, setExpiryHandler } from './timer.js';
+import { scheduleTimer, clearBattleTimer, setExpiryHandler, setClearHandler } from './timer.js';
+
+let buzzGate = null;
+
+export function clearBuzzGate() {
+  buzzGate = null;
+}
+setClearHandler(clearBuzzGate);
+
+function syncBuzzGate(battle) {
+  if (battle && battle.status === 'active' && battle.live?.phase === 'buzz_open') {
+    buzzGate = {
+      battleId: idStr(battle._id),
+      teamA: idStr(battle.teamA),
+      teamB: idStr(battle.teamB),
+      qIndex: battle.live.qIndex,
+      total: battle.questions?.length ?? 0,
+      stage: battle.live.stage,
+      hintRevealed: !!battle.live.hintRevealed,
+      answerRevealed: !!battle.live.answerRevealed,
+      answerSeconds: battle.config?.answerSeconds ?? 5,
+      claimed: false,
+      claimedSide: null,
+      claimedAt: 0,
+      endsAtMs: 0,
+    };
+  } else {
+    buzzGate = null;
+  }
+}
+
+/**
+ * Synchronous in-memory buzzer gate: resolves simultaneous buzzes in <1ms without waiting
+ * on MongoDB round-trips, while the DB write + snapshot broadcast run right behind it.
+ */
+export function claimDeviceBuzz(side) {
+  if (!buzzGate) return null;
+  if (buzzGate.claimed) return { accepted: false, reason: 'locked' };
+  if (side !== 'A' && side !== 'B') return { accepted: false, reason: 'invalid_side' };
+  const now = Date.now();
+  const duration = Math.round(buzzGate.answerSeconds * 1000);
+  const endsAtMs = now + duration;
+  const teamId = side === 'A' ? buzzGate.teamA : buzzGate.teamB;
+  buzzGate.claimed = true;
+  buzzGate.claimedSide = side;
+  buzzGate.claimedAt = now;
+  buzzGate.endsAtMs = endsAtMs;
+  return {
+    accepted: true,
+    side,
+    teamId,
+    battleId: buzzGate.battleId,
+    claimedAt: now,
+    endsAtMs,
+    live: {
+      phase: 'answering',
+      qIndex: buzzGate.qIndex,
+      total: buzzGate.total,
+      stage: buzzGate.stage,
+      hintRevealed: buzzGate.hintRevealed,
+      answerRevealed: buzzGate.answerRevealed,
+      answeringTeam: teamId,
+      firstBuzzTeam: teamId,
+      timeUp: false,
+      outcome: null,
+      timer: { kind: 'answer', duration, endsAt: endsAtMs, remainingMs: duration, running: true },
+    },
+  };
+}
 
 /*
  * LIVE BATTLE STATE MACHINE (stored in battle.live)
@@ -54,9 +122,15 @@ function expectPhase(battle, phases, msg) {
   }
 }
 
-function setTimer(battle, kind, seconds) {
+function setTimer(battle, kind, seconds, endsAtMs = null) {
   const ms = Math.round(seconds * 1000);
-  battle.live.timer = { kind, duration: ms, endsAt: new Date(Date.now() + ms), remainingMs: ms, running: true };
+  battle.live.timer = {
+    kind,
+    duration: ms,
+    endsAt: new Date(endsAtMs ?? Date.now() + ms),
+    remainingMs: ms,
+    running: true,
+  };
   battle.live.timeUp = false;
 }
 function stopTimer(battle) {
@@ -79,6 +153,7 @@ async function loadLive() {
 
 async function save(battle) {
   await battle.save();
+  syncBuzzGate(battle);
   scheduleTimer(battle);
 }
 
@@ -240,8 +315,9 @@ export async function revealHint(_p, ctx) {
 }
 
 /** First valid buzz wins; every other buzz is rejected because the phase has moved on. */
-export async function buzz({ teamId, side, source = 'host' } = {}, ctx) {
-  const { t, battle } = await loadLive();
+export async function buzz({ teamId, side, source = 'host', endsAtMs = null, skipFx = false, preloaded = null } = {}, ctx) {
+  if (source !== 'device') clearBuzzGate();
+  const { t, battle } = preloaded || (await loadLive());
   let team = teamId;
   if (!team && side) team = side === 'A' ? battle.teamA : side === 'B' ? battle.teamB : null;
   const s = sideOf(battle, team);
@@ -258,11 +334,11 @@ export async function buzz({ teamId, side, source = 'host' } = {}, ctx) {
   battle.live.firstBuzzTeam = team;
   battle.live.attemptNumber = 1;
   battle.live.phase = 'answering';
-  setTimer(battle, 'answer', battle.config.answerSeconds);
+  setTimer(battle, 'answer', battle.config.answerSeconds, endsAtMs);
   await save(battle);
   const n = await names(battle);
   await logEvent(t, 'buzzer_pressed', `${n(team)} buzzed first${source === 'device' ? ' (buzzer)' : ''}`, { battleId: battle._id, teamId: team, source }, ctx);
-  emitFx({ type: 'buzz', teamId: idStr(team), side: s });
+  if (!skipFx) emitFx({ type: 'buzz', teamId: idStr(team), side: s });
   return { accepted: true, side: s };
 }
 
@@ -317,6 +393,7 @@ export async function markResult({ result, actionId } = {}, ctx) {
 }
 
 export async function skipQuestion({ reason } = {}, ctx) {
+  clearBuzzGate();
   const { t, battle } = await loadLive();
   expectPhase(battle, ['ready', 'question', 'buzz_open', 'no_buzz', 'answering', 'steal'], 'This question is already resolved.');
   await resolveQuestion(battle, 'skipped');
@@ -458,6 +535,7 @@ export async function abortBattle({ reason } = {}, ctx) {
 /* ------------------------------------------------------------------ */
 
 export async function onTimerExpired(battleId, kind, endsAtMs) {
+  if (kind === 'buzz') clearBuzzGate();
   const battle = await Battle.findById(battleId);
   if (!battle || battle.status !== 'active') return;
   const tm = battle.live.timer;
@@ -484,10 +562,12 @@ export async function onTimerExpired(battleId, kind, endsAtMs) {
   }
 }
 
-setExpiryHandler(async (...args) => {
-  await onTimerExpired(...args);
-  await broadcastState();
-});
+setExpiryHandler((...args) =>
+  runWithDeferredEffects(async () => {
+    await onTimerExpired(...args);
+    await broadcastState();
+  })
+);
 
 /** Called on boot: re-arms (or immediately fires) the timer of a live battle after a restart. */
 export async function recoverLiveBattle() {
@@ -495,13 +575,29 @@ export async function recoverLiveBattle() {
   if (!t) return null;
   const battle = await Battle.findById(t.activeBattle);
   if (!battle || battle.status !== 'active') return null;
+  syncBuzzGate(battle);
   scheduleTimer(battle);
   return battle;
 }
 
 /** Buzz from a podium device (left = Team A, right = Team B). */
-export async function deviceBuzz({ side }) {
-  const t = await Tournament.findOne({ status: 'active', activeBattle: { $ne: null } });
-  if (!t) return { accepted: false, reason: 'no_battle' };
-  return buzz({ side, source: 'device' }, { user: null });
+export async function deviceBuzz({ side, endsAtMs = null, battleId = null, preclaimed = false } = {}) {
+  let t;
+  let battle;
+  if (battleId) {
+    [t, battle] = await Promise.all([
+      Tournament.findOne({ status: 'active', activeBattle: { $ne: null } }),
+      Battle.findById(battleId),
+    ]);
+  } else {
+    t = await Tournament.findOne({ status: 'active', activeBattle: { $ne: null } });
+    battle = t ? await Battle.findById(t.activeBattle) : null;
+  }
+  if (!t || !battle || battle.status !== 'active' || !idEq(t.activeBattle, battle._id)) {
+    clearBuzzGate();
+    return { accepted: false, reason: 'no_battle', reconcile: preclaimed };
+  }
+  const r = await buzz({ side, source: 'device', endsAtMs, skipFx: preclaimed, preloaded: { t, battle } }, { user: null });
+  if (!r.accepted && preclaimed) return { ...r, reconcile: true };
+  return r;
 }

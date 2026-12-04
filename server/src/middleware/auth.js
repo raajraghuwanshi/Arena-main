@@ -5,15 +5,20 @@ import { AppError } from '../utils/errors.js';
 
 export const signToken = (user) => jwt.sign({ sub: String(user._id), role: user.role }, config.jwtSecret, { expiresIn: '7d' });
 
-export async function userFromToken(token) {
+export function verifyTokenPayload(token) {
   if (!token) return null;
   try {
-    const payload = jwt.verify(token, config.jwtSecret);
-    const user = await User.findById(payload.sub).lean();
-    return user ? { _id: user._id, name: user.name, email: user.email, role: user.role } : null;
+    return jwt.verify(token, config.jwtSecret);
   } catch {
     return null;
   }
+}
+
+export async function userFromToken(token) {
+  const payload = verifyTokenPayload(token);
+  if (!payload?.sub) return null;
+  const user = await User.findById(payload.sub).lean();
+  return user ? { _id: user._id, name: user.name, email: user.email, role: user.role } : null;
 }
 
 export async function requireAuth(req, _res, next) {

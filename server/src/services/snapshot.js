@@ -1,4 +1,4 @@
-import { Tournament, Round, Team, Battle, Question } from '../models/index.js';
+import { Tournament, Round, Team, Battle, Question, Category } from '../models/index.js';
 import { computePool } from './pool.js';
 import { idStr } from '../utils/random.js';
 
@@ -34,32 +34,41 @@ function battleSummary(b) {
 }
 
 /**
- * Builds the authoritative state in two forms:
- *  - host: everything, including the correct answer/explanation of the current question
- *  - pub:  audience-safe — question text only once shown, hint only once revealed,
- *          answer only once the host reveals it. Nothing secret ever leaves the server.
+ * Builds the authoritative state in three forms:
+ *  - host:   everything, including the correct answer/explanation of the current question
+ *  - pub:    audience-safe — question text only once shown, hint only once revealed,
+ *            answer only once the host reveals it. Nothing secret ever leaves the server.
+ *  - buzzer: minimal payload for podium buzzers (active battle live phase + two team names).
  */
 export async function buildSnapshot() {
   const empty = { tournament: null, round: null, battle: null, roundBattles: [], teams: {}, rounds: [] };
-  const t = await Tournament.findOne({ status: { $in: ['active', 'completed'] } }).sort({ createdAt: -1 }).lean();
-  const allTeams = await Team.find().sort({ teamName: 1 }).lean();
+  const [t, allTeams] = await Promise.all([
+    Tournament.findOne({ status: { $in: ['active', 'completed'] } }).sort({ createdAt: -1 }).lean(),
+    Team.find().sort({ teamName: 1 }).select('teamName members totalScore status isWildcard currentRound').lean(),
+  ]);
   const teams = Object.fromEntries(allTeams.map((x) => [idStr(x._id), teamSummary(x)]));
   if (!t) {
     const s = { ...empty, teams, registeredTeams: allTeams.length };
-    return { host: s, pub: s };
+    return { host: s, pub: s, buzzer: { tournament: null, battle: null, teams: {} } };
   }
 
-  const round = await Round.findOne({ tournament: t._id, roundNumber: t.currentRound }).lean();
-  const rounds = await Round.find({ tournament: t._id }).sort({ roundNumber: 1 }).select('roundNumber status isFinal kind participatingTeams qualifiedTeams eliminatedTeams').lean();
-  const roundBattles = round
-    ? await Battle.find({ round: round._id, status: { $ne: 'cancelled' } }).sort({ battleNumber: 1 }).lean()
-    : [];
+  const [round, rounds, displayBattleDoc] = await Promise.all([
+    Round.findOne({ tournament: t._id, roundNumber: t.currentRound }).lean(),
+    Round.find({ tournament: t._id }).sort({ roundNumber: 1 }).select('roundNumber status isFinal kind participatingTeams qualifiedTeams eliminatedTeams').lean(),
+    t.displayBattle ? Battle.findById(t.displayBattle).lean() : null,
+  ]);
+  const qid0 = displayBattleDoc && displayBattleDoc.status !== 'cancelled' ? displayBattleDoc.questions?.[displayBattleDoc.live?.qIndex] : null;
+  const [roundBattles, preloadedQ] = await Promise.all([
+    round
+      ? Battle.find({ round: round._id, status: { $ne: 'cancelled' } })
+          .sort({ battleNumber: 1 })
+          .select('battleNumber roundNumber isFinal status teamA teamB scoreA scoreB winner loser createdVia')
+          .lean()
+      : [],
+    qid0 ? Question.findById(qid0).populate('category', 'name color').lean() : null,
+  ]);
 
-  let battleDoc = null;
-  if (t.displayBattle) {
-    battleDoc = roundBattles.find((b) => idStr(b._id) === idStr(t.displayBattle)) || (await Battle.findById(t.displayBattle).lean());
-    if (battleDoc?.status === 'cancelled') battleDoc = null;
-  }
+  let battleDoc = displayBattleDoc?.status === 'cancelled' ? null : displayBattleDoc;
 
   const tournament = {
     id: idStr(t._id),
@@ -155,10 +164,11 @@ export async function buildSnapshot() {
 
   let battlePub = null;
   let battleHost = null;
+  let battleBuzzer = null;
   if (battleDoc) {
     const live = battleDoc.live || {};
     const qid = battleDoc.questions?.[live.qIndex];
-    const q = qid ? await Question.findById(qid).populate('category', 'name color').lean() : null;
+    const q = qid && idStr(qid) === idStr(qid0) ? preloadedQ : qid ? await Question.findById(qid).populate('category', 'name color').lean() : null;
     const liveOut = {
       phase: live.phase,
       qIndex: live.qIndex,
@@ -207,6 +217,13 @@ export async function buildSnapshot() {
         ? { ...qMeta, id: idStr(q._id), text: q.questionText, hint: q.hint, answer: q.correctAnswer, explanation: q.explanation, shown: !!shown }
         : null,
     };
+    battleBuzzer = {
+      id: idStr(battleDoc._id),
+      status: battleDoc.status,
+      teamA: idStr(battleDoc.teamA),
+      teamB: idStr(battleDoc.teamB),
+      live: liveOut,
+    };
   }
 
   const shared = {
@@ -226,5 +243,20 @@ export async function buildSnapshot() {
     teams,
     registeredTeams: allTeams.length,
   };
-  return { host: { ...shared, battle: battleHost, final: finalHost }, pub: { ...shared, battle: battlePub, final: finalPub } };
+  const buzzerTeams = battleBuzzer
+    ? Object.fromEntries(
+        [battleBuzzer.teamA, battleBuzzer.teamB]
+          .filter((id) => id && teams[id])
+          .map((id) => [id, { id, teamName: teams[id].teamName }])
+      )
+    : {};
+  return {
+    host: { ...shared, battle: battleHost, final: finalHost },
+    pub: { ...shared, battle: battlePub, final: finalPub },
+    buzzer: {
+      tournament: { id: tournament.id, status: tournament.status },
+      battle: battleBuzzer,
+      teams: buzzerTeams,
+    },
+  };
 }

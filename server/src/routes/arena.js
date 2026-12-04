@@ -2,7 +2,7 @@ import { Router } from 'express';
 import path from 'node:path';
 import { z } from 'zod';
 import {
-  Tournament, Round, Team, Battle, AnswerAttempt, TournamentEvent, Question, getSettings, SOUND_EVENTS, SOUND_PRESETS, publicSoundConfig,
+  Tournament, Round, Team, Battle, AnswerAttempt, TournamentEvent, Question, getSettings, invalidateSettingsCache, SOUND_EVENTS, SOUND_PRESETS, publicSoundConfig,
 } from '../models/index.js';
 import { asyncH, AppError } from '../utils/errors.js';
 import { requireRole } from '../middleware/auth.js';
@@ -29,7 +29,8 @@ r.post(
   asyncH(async (req, res) => {
     const { type, payload } = z.object({ type: z.string().max(60), payload: z.record(z.any()).optional() }).parse(req.body);
     const result = await executeCommand(type, payload, { user: req.user });
-    res.json({ ok: true, result });
+    const state = (await getSnapshot()).host;
+    res.json({ ok: true, result, state });
   })
 );
 
@@ -228,7 +229,8 @@ r.put(
     Object.assign(s, { ...body, sound: { ...body.sound, events: { ...s.sound.events, ...body.sound.events } } });
     s.markModified('sound');
     await s.save();
-    getIO()?.emit('sound:config', publicSoundConfig(s));
+    invalidateSettingsCache(s);
+    getIO()?.to(['hosts', 'public']).emit('sound:config', publicSoundConfig(s));
     res.json({ settings: s.toObject() });
   })
 );
@@ -240,6 +242,7 @@ r.post(
     const s = await getSettings();
     s.buzzerKey = token(4);
     await s.save();
+    invalidateSettingsCache(s);
     // Disconnect devices that used the old key
     for (const [, sock] of getIO()?.sockets.sockets ?? []) if (sock.data.buzzSide) sock.disconnect(true);
     res.json({ buzzerKey: s.buzzerKey });
@@ -291,6 +294,8 @@ r.delete(
     if (changed) {
       s.markModified('sound.events');
       await s.save();
+      invalidateSettingsCache(s);
+      getIO()?.to(['hosts', 'public']).emit('sound:config', publicSoundConfig(s));
     }
     res.json({ ok: true });
   })

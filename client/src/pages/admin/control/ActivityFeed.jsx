@@ -19,14 +19,14 @@ const COLOR = {
 };
 
 export default function ActivityFeed({ limit = 25, title = 'Live activity', height = 420 }) {
-  const { activity } = useLive();
+  const { activity, reconnectVersion } = useLive();
   const [initial, setInitial] = useState([]);
   const [, tick] = useState(0);
   useEffect(() => {
     api(`/events?limit=${limit}`).then((d) => setInitial(d.events)).catch(() => {});
     const t = setInterval(() => tick((x) => x + 1), 15000);
     return () => clearInterval(t);
-  }, [limit]);
+  }, [limit, reconnectVersion]);
 
   const seen = new Set();
   const list = [...activity, ...initial].filter((e) => (seen.has(e._id) ? false : seen.add(e._id))).slice(0, limit);

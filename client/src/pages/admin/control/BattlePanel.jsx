@@ -20,7 +20,7 @@ function Btn({ k, label, icon: Icon, onClick, enabled, tone = '', hot, pendingKe
 }
 
 export default function BattlePanel({ state, buzzerKey }) {
-  const { send, pending } = useLive();
+  const { send, pending, presence } = useLive();
   const confirm = useConfirm();
   const [adjust, setAdjust] = useState(false);
   const [pickWinner, setPickWinner] = useState(false);
@@ -261,18 +261,23 @@ export default function BattlePanel({ state, buzzerKey }) {
           {buzzerKey && (
             <span className="row" style={{ gap: 6, marginLeft: 'auto' }}>
               <span className="small muted">Podium buzzers:</span>
-              {['A', 'B'].map((side) => (
-                <button
-                  key={side}
-                  className="btn sm ghost"
-                  onClick={() => {
-                    navigator.clipboard?.writeText(buzzerUrl(side));
-                    toast.success(`${side === 'A' ? 'Left' : 'Right'} buzzer link copied`);
-                  }}
-                >
-                  <Copy /> {side === 'A' ? 'Left (A)' : 'Right (B)'}
-                </button>
-              ))}
+              {['A', 'B'].map((side) => {
+                const online = side === 'A' ? (presence?.buzzerA ?? 0) > 0 : (presence?.buzzerB ?? 0) > 0;
+                return (
+                  <button
+                    key={side}
+                    className="btn sm ghost"
+                    title={online ? `Podium ${side} connected` : `Podium ${side} offline — click to copy link`}
+                    onClick={() => {
+                      navigator.clipboard?.writeText(buzzerUrl(side));
+                      toast.success(`${side === 'A' ? 'Left' : 'Right'} buzzer link copied`);
+                    }}
+                  >
+                    <span className="team-dot" style={{ background: online ? 'var(--green)' : 'var(--muted)', opacity: online ? 1 : 0.45 }} />
+                    <Copy /> {side === 'A' ? 'Left (A)' : 'Right (B)'}
+                  </button>
+                );
+              })}
             </span>
           )}
         </div>

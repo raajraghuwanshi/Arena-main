@@ -48,6 +48,35 @@ const settingSchema = new mongoose.Schema(
 
 export const Setting = mongoose.model('Setting', settingSchema);
 
+let cachedBuzzerKey = null;
+let buzzerKeyCachedAt = 0;
+const BUZZER_KEY_TTL_MS = 5000;
+
+export function invalidateSettingsCache(s) {
+  if (s?.buzzerKey) {
+    cachedBuzzerKey = s.buzzerKey;
+    buzzerKeyCachedAt = Date.now();
+  } else {
+    cachedBuzzerKey = null;
+    buzzerKeyCachedAt = 0;
+  }
+}
+
+export async function getCachedBuzzerKey() {
+  if (cachedBuzzerKey && Date.now() - buzzerKeyCachedAt < BUZZER_KEY_TTL_MS) {
+    return cachedBuzzerKey;
+  }
+  const s = await Setting.findOne({ key: 'global' }).select('buzzerKey').lean();
+  if (s?.buzzerKey) {
+    cachedBuzzerKey = s.buzzerKey;
+    buzzerKeyCachedAt = Date.now();
+    return cachedBuzzerKey;
+  }
+  const created = await getSettings();
+  invalidateSettingsCache(created);
+  return created.buzzerKey;
+}
+
 export async function getSettings() {
   let s = await Setting.findOne({ key: 'global' });
   if (!s) s = await Setting.create({ key: 'global' });
@@ -58,6 +87,7 @@ export async function getSettings() {
     s.markModified('sound.events');
     await s.save();
   }
+  invalidateSettingsCache(s);
   return s;
 }
 

@@ -30,7 +30,7 @@ export function useSoundState() {
 
 export default function AdminLayout() {
   const { user, logout } = useAuth();
-  const { state, connected } = useLive();
+  const { state, connected, connError, presence } = useLive();
   const [open, setOpen] = useState(false);
   const loc = useLocation();
   useSoundState();
@@ -94,9 +94,18 @@ export default function AdminLayout() {
               <span className="muted small">No competition running</span>
             )}
           </div>
-          <span className={`${styles.conn} ${connected ? styles.ok : styles.bad}`} title={connected ? 'Realtime connected' : 'Reconnecting…'}>
+          <span
+            className={`${styles.conn} ${connected ? styles.ok : styles.bad}`}
+            title={
+              connected
+                ? presence
+                  ? `Realtime connected · Screens: ${presence.audience} · Buzzers A/B: ${presence.buzzerA}/${presence.buzzerB}`
+                  : 'Realtime connected'
+                : connError || 'Reconnecting…'
+            }
+          >
             {connected ? <Wifi size={15} /> : <WifiOff size={15} />}
-            <span className="hide-sm">{connected ? 'Live sync' : 'Reconnecting'}</span>
+            <span className="hide-sm">{connected ? 'Live sync' : connError === 'unauthorized' ? 'Auth error' : 'Reconnecting'}</span>
           </span>
           <button
             className="btn ghost icon"

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { LiveProvider, useLive } from '../../context/LiveContext.jsx';
@@ -7,9 +7,11 @@ import { sound } from '../../lib/sound.js';
 import s from './Buzzer.module.css';
 
 function BuzzerPad({ side }) {
-  const { state, connected, connError, socket } = useLive();
+  const { state, connected, connError, pressBuzzer, socket } = useLive();
   const [team, setTeam] = useState(null);
   const [flash, setFlash] = useState(null);
+  const pressingRef = useRef(false);
+  const flashTimerRef = useRef(null);
   const b = state?.battle;
   const live = b?.live;
   const myId = b ? (side === 'A' ? b.teamA : b.teamB) : null;
@@ -17,11 +19,16 @@ function BuzzerPad({ side }) {
   useEffect(() => {
     if (!connected) return;
     socket.current?.emit('buzzer:hello', (r) => setTeam(r?.team ?? null));
-  }, [connected, b?.id, socket]);
+  }, [connected, b?.id, myId, socket]);
+
+  useEffect(() => () => clearTimeout(flashTimerRef.current), []);
 
   let mode = 'wait';
   let label = 'WAITING FOR THE HOST';
-  if (!b || b.status !== 'active') {
+  if (!connected) {
+    mode = 'wait';
+    label = 'RECONNECTING…';
+  } else if (!b || b.status !== 'active') {
     mode = 'idle';
     label = 'NO BATTLE LIVE';
   } else if (live.phase === 'buzz_open') {
@@ -35,19 +42,24 @@ function BuzzerPad({ side }) {
     label = 'LOCKED';
   }
 
-  const press = useCallback(() => {
-    if (mode !== 'open') return;
+  const press = useCallback(async () => {
+    if (mode !== 'open' || !connected || pressingRef.current) return;
+    pressingRef.current = true;
     navigator.vibrate?.(80);
-    socket.current?.emit('buzzer:press', (r) => {
+    try {
+      const r = await pressBuzzer();
+      clearTimeout(flashTimerRef.current);
       setFlash(r?.accepted ? 'win' : 'lose');
       if (r?.accepted) sound.preview({ source: 'builtin', preset: 'buzzer' });
-      setTimeout(() => setFlash(null), 900);
-    });
-  }, [mode, socket]);
+      flashTimerRef.current = setTimeout(() => setFlash(null), 900);
+    } finally {
+      pressingRef.current = false;
+    }
+  }, [mode, connected, pressBuzzer]);
 
   useEffect(() => {
     const onKey = (e) => {
-      if (e.code === 'Space' || e.code === 'Enter') {
+      if ((e.code === 'Space' || e.code === 'Enter') && !e.repeat) {
         e.preventDefault();
         press();
       }
@@ -65,7 +77,7 @@ function BuzzerPad({ side }) {
     );
   }
 
-  const name = team?.teamName ?? (myId ? state?.teams?.[myId]?.teamName : null);
+  const name = (myId ? state?.teams?.[myId]?.teamName : null) ?? team?.teamName;
   return (
     <div className={`${s.page} ${side === 'B' ? s.right : s.left}`}>
       <div className={s.top}>
@@ -75,9 +87,9 @@ function BuzzerPad({ side }) {
       <div className={s.team}>{name ?? 'Waiting for teams…'}</div>
       <motion.button
         className={`${s.buzz} ${s[mode]} ${flash ? s[flash] : ''}`}
-        whileTap={mode === 'open' ? { scale: 0.92 } : undefined}
+        whileTap={mode === 'open' && connected ? { scale: 0.92 } : undefined}
         onPointerDown={press}
-        disabled={mode !== 'open'}
+        disabled={mode !== 'open' || !connected}
         aria-label="Buzz"
       >
         <span>{label}</span>
