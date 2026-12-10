@@ -28,6 +28,13 @@
   font-weight: 700;
   color: var(--sc);
 }
+.teamWrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
 .team {
   font-family: var(--font-display);
   font-weight: 800;
@@ -35,6 +42,49 @@
   text-align: center;
   max-width: 100%;
   overflow-wrap: anywhere;
+}
+.timerPill {
+  padding: 6px 16px;
+  border-radius: 999px;
+  font-size: clamp(14px, 2.6vw, 20px);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #FBF4EC;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+.timerPill.countdown {
+  color: #FFE4B5;
+  background: rgba(204, 139, 101, 0.2);
+  border-color: rgba(204, 139, 101, 0.55);
+}
+.timerPill.danger {
+  color: #FFD5CC;
+  background: rgba(196, 88, 63, 0.25);
+  border-color: rgba(196, 88, 63, 0.7);
+}
+.buzzInner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.countNum {
+  font-size: clamp(56px, 14vw, 128px);
+  line-height: 1;
+}
+.subLabel {
+  font-size: clamp(13px, 2.4vw, 22px);
+  letter-spacing: 0.16em;
+  opacity: 0.88;
+}
+.countdown {
+  color: #FFE4B5;
+  background: radial-gradient(circle at 50% 30%, #7A4B2A, #2C1A10 70%);
+  box-shadow:
+    0 2vh 0 #1A0E08,
+    0 0 6vh rgba(204, 139, 101, 0.45);
 }
 .buzz {
   width: min(70vw, 60vh);

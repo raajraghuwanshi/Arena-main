@@ -8,6 +8,7 @@ import { useConfirm } from '../../../context/ConfirmContext.jsx';
 import Countdown from '../../../components/arena/Countdown.jsx';
 import AnimatedNumber from '../../../components/ui/AnimatedNumber.jsx';
 import Modal from '../../../components/ui/Modal.jsx';
+import { useCountdown } from '../../../hooks/useCountdown.js';
 import { PHASE_LABEL, OUTCOME_LABEL, pad2 } from '../../../lib/format.js';
 import s from '../Control.module.css';
 
@@ -36,6 +37,7 @@ export default function BattlePanel({ state, buzzerKey }) {
   const last = live.qIndex >= live.total - 1;
   const tied = b.scoreA === b.scoreB;
   const tm = live.timer;
+  const countdown = useCountdown(tm);
   const busy = Object.keys(pending).some((k) => k.startsWith('battle.'));
 
   const run = (type, payload, opts) => send(type, payload, opts).catch(() => {});
@@ -45,7 +47,7 @@ export default function BattlePanel({ state, buzzerKey }) {
     pause: isActive && tm?.running,
     resume: isActive && !tm?.running && tm?.kind && tm?.remainingMs > 0 && !live.timeUp,
     hint: isActive && ph === 'no_buzz' && live.stage === 'initial',
-    buzz: isActive && ph === 'buzz_open',
+    buzz: isActive && ph === 'buzz_open' && !countdown.inLeadIn,
     mark: isActive && (ph === 'answering' || ph === 'steal'),
     skip: isActive && !['resolved', 'finished'].includes(ph),
     reveal: isActive && ph === 'resolved' && !live.answerRevealed,
@@ -116,7 +118,7 @@ export default function BattlePanel({ state, buzzerKey }) {
   const sideState = (id) => {
     if (b.status === 'completed') return b.winner === id ? s.win : s.lose;
     if ((ph === 'answering' || ph === 'steal') && answering === id) return ph === 'steal' ? s.stealing : s.answering;
-    if (ph === 'buzz_open') return s.open;
+    if (ph === 'buzz_open' && !countdown.inLeadIn) return s.open;
     return '';
   };
 
@@ -232,7 +234,10 @@ export default function BattlePanel({ state, buzzerKey }) {
           <div className={s.hintLine}>
             {ph === 'ready' && 'Press Show question when the teams are ready.'}
             {ph === 'question' && 'Start the timer to open the buzzers.'}
-            {ph === 'buzz_open' && 'Buzzers open — press the buzzing team (A / L) or use the podium buzzers.'}
+            {ph === 'buzz_open' &&
+              (countdown.inLeadIn
+                ? `Countdown ${countdown.leadInStep}… buzzers open right after 1-2-3.`
+                : 'Buzzers open — press the buzzing team (A / L) or use the podium buzzers.')}
             {ph === 'no_buzz' && (live.stage === 'initial' ? 'Nobody buzzed. Reveal the hint for a second chance, or skip.' : '')}
             {ph === 'answering' && (live.timeUp ? "Time's up — mark No answer (team loses 1 point; opposition gets a steal chance)." : 'Listen to the answer, then mark it.')}
             {ph === 'steal' && (live.timeUp ? "Steal time's up — mark No answer (no penalty for the steal)." : 'Opposition is answering on the steal.')}

@@ -110,9 +110,21 @@ test('fast-path buzzer press locks simultaneous buzzes, updates audience via bat
   const battleId = spin2.result.battleId;
   assert.equal((await emitCmd('battle.start', { battleId })).ok, true);
   assert.equal((await emitCmd('battle.showQuestion')).ok, true);
-  assert.equal((await emitCmd('battle.startTimer')).ok, true);
+  const startLiveP = waitForEvent(buzzerA, 'battle:live');
+  assert.equal((await emitCmd('battle.startTimer', { leadInMs: 250 })).ok, true);
 
-  // Wait until buzzerA receives buzz_open state
+  const startLive = await startLiveP;
+  assert.equal(startLive.live.phase, 'buzz_open');
+  assert.ok(startLive.live.timer.startsAt > startLive.serverNow);
+
+  // Early press during 1-2-3 lead-in is rejected with reason: 'countdown'
+  const earlyAck = await new Promise((resolve) => buzzerA.emit('buzzer:press', resolve));
+  assert.deepEqual(earlyAck, { accepted: false, reason: 'countdown' });
+
+  // Wait for lead-in + debounce window to pass so both buzzers can race fairly
+  await new Promise((r) => setTimeout(r, 290));
+
+  // Ensure buzzerA also has authoritative buzz_open state
   await new Promise((resolve) => {
     const check = (s) => {
       if (s?.battle?.live?.phase === 'buzz_open') {

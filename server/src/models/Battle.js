@@ -8,6 +8,7 @@ const timerSchema = new mongoose.Schema(
   {
     kind: { type: String, enum: ['buzz', 'answer', 'steal', null], default: null },
     duration: { type: Number, default: 0 },
+    startsAt: { type: Date, default: null },
     endsAt: { type: Date, default: null },
     remainingMs: { type: Number, default: 0 },
     running: { type: Boolean, default: false },

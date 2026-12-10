@@ -183,6 +183,7 @@ export async function buildSnapshot() {
       timer: {
         kind: live.timer?.kind ?? null,
         duration: live.timer?.duration ?? 0,
+        startsAt: live.timer?.startsAt ? new Date(live.timer.startsAt).getTime() : null,
         endsAt: live.timer?.endsAt ? new Date(live.timer.endsAt).getTime() : null,
         remainingMs: live.timer?.remainingMs ?? 0,
         running: !!live.timer?.running,

@@ -56,10 +56,15 @@ export async function runWithDeferredEffects(fn) {
   }
 }
 
+/** Instant low-latency live-state patch sent before DB persistence completes. */
+export function emitBattleLive({ battleId, live, serverNow = Date.now() }) {
+  io?.to(['hosts', 'public', 'buzzers']).emit('battle:live', { battleId, live, serverNow });
+}
+
 /** Instant low-latency buzz notification sent before DB persistence completes. */
 export function emitBuzzAccepted({ battleId, live, side, teamId, serverNow }) {
   if (!io) return;
-  io.to(['hosts', 'public', 'buzzers']).emit('battle:live', { battleId, live, serverNow });
+  emitBattleLive({ battleId, live, serverNow });
   dispatchFx({ type: 'buzz', teamId, side, at: serverNow });
 }
 

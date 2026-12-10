@@ -2,16 +2,17 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { Lightbulb, CheckCircle2, Zap, Lock, Trophy, Skull, Sparkles, Hourglass } from 'lucide-react';
 import AnimatedNumber from '../ui/AnimatedNumber.jsx';
 import Countdown from './Countdown.jsx';
+import { useCountdown } from '../../hooks/useCountdown.js';
 import { pad2 } from '../../lib/format.js';
 import s from './BattleStage.module.css';
 
-function teamState(b, id) {
+function teamState(b, id, inLeadIn = false) {
   const l = b.live;
   if (b.status === 'completed') return b.winner === id ? 'winner' : 'loser';
   if (l.phase === 'answering' && l.answeringTeam === id) return 'answering';
   if (l.phase === 'steal' && l.answeringTeam === id) return 'steal';
   if ((l.phase === 'answering' || l.phase === 'steal') && l.answeringTeam !== id) return 'locked';
-  if (l.phase === 'buzz_open') return 'open';
+  if (l.phase === 'buzz_open' && !inLeadIn) return 'open';
   return 'idle';
 }
 
@@ -65,7 +66,7 @@ export function TeamPanel({ team, side, score, status, timer, isFinal }) {
   );
 }
 
-function phaseText(b, teams) {
+function phaseText(b, teams, countdown) {
   const l = b.live;
   const name = (id) => teams[id]?.teamName ?? 'Team';
   if (b.status === 'completed') return { text: `${name(b.winner)} ${b.isFinal ? 'ARE THE CHAMPIONS' : 'ADVANCE'}!`, tone: 'win' };
@@ -76,7 +77,8 @@ function phaseText(b, teams) {
     case 'question':
       return { text: 'READ CAREFULLY…', tone: 'calm' };
     case 'buzz_open':
-      return { text: l.stage === 'hint' ? 'SECOND CHANCE — BUZZ NOW!' : 'BUZZERS OPEN!', tone: 'go' };
+      if (countdown?.inLeadIn) return { text: `GET READY · ${countdown.leadInStep}`, tone: 'warn' };
+      return { text: l.stage === 'hint' ? 'SECOND CHANCE — BUZZ NOW!' : countdown?.justStarted ? 'START — BUZZ NOW!' : 'BUZZERS OPEN!', tone: 'go' };
     case 'no_buzz':
       return { text: 'NO BUZZ… HINT INCOMING?', tone: 'warn' };
     case 'answering':
@@ -147,17 +149,18 @@ function Progress({ b }) {
 export default function BattleStage({ state }) {
   const b = state.battle;
   const teams = state.teams;
+  const countdown = useCountdown(b?.live?.timer);
   if (!b) return null;
   if (b.status === 'pending') return <VersusStage state={state} />;
   const live = b.live;
   const q = b.question;
-  const phase = phaseText(b, teams);
+  const phase = phaseText(b, teams, countdown);
   const centerTimer = live.timer?.kind === 'buzz' ? live.timer : null;
 
   return (
     <div className={s.battle}>
       <div className={s.vsRow}>
-        <TeamPanel team={teams[b.teamA]} side="A" score={b.scoreA} status={teamState(b, b.teamA)} timer={live.timer} isFinal={b.isFinal} />
+        <TeamPanel team={teams[b.teamA]} side="A" score={b.scoreA} status={teamState(b, b.teamA, countdown.inLeadIn)} timer={live.timer} isFinal={b.isFinal} />
         <div className={s.center}>
           <div className={s.vs}>VS</div>
           {b.status === 'completed' ? (
@@ -167,7 +170,7 @@ export default function BattleStage({ state }) {
           )}
           <Progress b={b} />
         </div>
-        <TeamPanel team={teams[b.teamB]} side="B" score={b.scoreB} status={teamState(b, b.teamB)} timer={live.timer} isFinal={b.isFinal} />
+        <TeamPanel team={teams[b.teamB]} side="B" score={b.scoreB} status={teamState(b, b.teamB, countdown.inLeadIn)} timer={live.timer} isFinal={b.isFinal} />
       </div>
 
       <AnimatePresence mode="wait">

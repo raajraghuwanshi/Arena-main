@@ -3,6 +3,7 @@ import { useParams, useSearchParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { LiveProvider, useLive } from '../../context/LiveContext.jsx';
 import { Logo } from '../../components/ui/Bits.jsx';
+import { useCountdown } from '../../hooks/useCountdown.js';
 import { sound } from '../../lib/sound.js';
 import s from './Buzzer.module.css';
 
@@ -15,6 +16,7 @@ function BuzzerPad({ side }) {
   const b = state?.battle;
   const live = b?.live;
   const myId = b ? (side === 'A' ? b.teamA : b.teamB) : null;
+  const timer = useCountdown(live?.timer);
 
   useEffect(() => {
     if (!connected) return;
@@ -25,21 +27,52 @@ function BuzzerPad({ side }) {
 
   let mode = 'wait';
   let label = 'WAITING FOR THE HOST';
+  let subLabel = null;
   if (!connected) {
     mode = 'wait';
     label = 'RECONNECTING…';
   } else if (!b || b.status !== 'active') {
     mode = 'idle';
     label = 'NO BATTLE LIVE';
+  } else if (live.phase === 'buzz_open' && timer.inLeadIn) {
+    mode = 'countdown';
+    label = String(timer.leadInStep);
+    subLabel = 'GET READY';
   } else if (live.phase === 'buzz_open') {
     mode = 'open';
-    label = 'BUZZ!';
+    label = timer.justStarted ? 'START!' : 'BUZZ!';
+    subLabel = timer.running ? `${timer.seconds}s` : timer.ms > 0 ? `PAUSED · ${timer.seconds}s` : null;
   } else if ((live.phase === 'answering' || live.phase === 'steal') && live.answeringTeam === myId) {
     mode = 'mine';
     label = live.phase === 'steal' ? 'STEAL — ANSWER NOW!' : 'YOU BUZZED — ANSWER!';
+    subLabel = live.timeUp ? "TIME'S UP!" : timer.running ? `${timer.seconds}s LEFT` : timer.ms > 0 ? `PAUSED · ${timer.seconds}s` : null;
   } else if (live.phase === 'answering' || live.phase === 'steal') {
     mode = 'locked';
     label = 'LOCKED';
+    subLabel = live.timeUp ? "TIME'S UP!" : timer.running ? `${timer.seconds}s` : timer.ms > 0 ? `PAUSED · ${timer.seconds}s` : null;
+  } else if (live.phase === 'question') {
+    mode = 'wait';
+    label = 'READ THE QUESTION…';
+  } else if (live.phase === 'no_buzz') {
+    mode = 'wait';
+    label = 'NO BUZZ';
+  }
+
+  let timerText = null;
+  let timerTone = '';
+  if (connected && b?.status === 'active' && timer.kind) {
+    if (timer.inLeadIn) {
+      timerText = `STARTING · ${timer.leadInStep} / 3 (${timer.seconds}s)`;
+      timerTone = 'countdown';
+    } else if (live.timeUp) {
+      timerText = "TIME'S UP!";
+      timerTone = 'danger';
+    } else if (!timer.running && timer.ms > 0) {
+      timerText = `PAUSED · ${timer.seconds}s`;
+    } else if (timer.running) {
+      timerText = `${timer.seconds}s`;
+      if (timer.seconds <= 3) timerTone = 'danger';
+    }
   }
 
   const press = useCallback(async () => {
@@ -84,7 +117,14 @@ function BuzzerPad({ side }) {
         <Logo size="sm" />
         <span className={s.side}>{side === 'A' ? 'LEFT PODIUM · TEAM A' : 'RIGHT PODIUM · TEAM B'}</span>
       </div>
-      <div className={s.team}>{name ?? 'Waiting for teams…'}</div>
+      <div className={s.teamWrap}>
+        <div className={s.team}>{name ?? 'Waiting for teams…'}</div>
+        {timerText && (
+          <div className={`${s.timerPill} ${timerTone ? s[timerTone] : ''} num`} aria-live="polite">
+            {timerText}
+          </div>
+        )}
+      </div>
       <motion.button
         className={`${s.buzz} ${s[mode]} ${flash ? s[flash] : ''}`}
         whileTap={mode === 'open' && connected ? { scale: 0.92 } : undefined}
@@ -92,7 +132,10 @@ function BuzzerPad({ side }) {
         disabled={mode !== 'open' || !connected}
         aria-label="Buzz"
       >
-        <span>{label}</span>
+        <span className={s.buzzInner}>
+          <span className={mode === 'countdown' ? `${s.countNum} num` : undefined}>{label}</span>
+          {subLabel && <span className={`${s.subLabel} num`}>{subLabel}</span>}
+        </span>
       </motion.button>
       <div className={s.foot}>{connected ? 'Connected' : 'Reconnecting…'} · Press the button, Space or Enter</div>
     </div>

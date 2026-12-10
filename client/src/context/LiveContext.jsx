@@ -135,7 +135,11 @@ export function LiveProvider({ role = 'audience', buzzer, children }) {
       if (!clockSyncedRef.current && serverNow) offsetRef.current = serverNow - Date.now();
       setState((prev) => {
         if (!prev?.battle || prev.battle.id !== battleId) return prev;
-        if (prev.battle.live?.qIndex === live.qIndex && prev.battle.live?.phase !== 'buzz_open') return prev;
+        const cur = prev.battle.live;
+        if (cur?.qIndex === live.qIndex) {
+          if (live.phase === 'buzz_open' && cur.phase !== 'question') return prev;
+          if (live.phase === 'answering' && cur.phase !== 'buzz_open') return prev;
+        }
         return { ...prev, battle: { ...prev.battle, live } };
       });
     });

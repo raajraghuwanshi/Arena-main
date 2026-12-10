@@ -48,9 +48,9 @@ async function drawAndStartBattle() {
   await cmd('battle.start', { battleId: r2.battleId });
   return Battle.findById(r2.battleId);
 }
-async function openBuzzers() {
+async function openBuzzers(leadInMs = 0) {
   await cmd('battle.showQuestion');
-  await cmd('battle.startTimer');
+  await cmd('battle.startTimer', { leadInMs });
 }
 async function finishRemaining(winnerSide = 'A') {
   // answer every remaining question correctly for one side, then end
@@ -428,4 +428,23 @@ test('PDF/CSV text parsing extracts teams and flags invalid rows', async () => {
   assert.match(rows[2].errors.join(), /maximum 4/);
   assert.match(rows[3].errors.join(), /already registered/);
   assert.equal(rows[0].errors.length, 0);
+});
+
+test('startTimer lead-in blocks early buzzes until startsAt and accepts buzzes after', async () => {
+  await cmd('tournament.start', { questionsPerBattle: 2 });
+  await drawAndStartBattle();
+  await cmd('battle.showQuestion');
+  await cmd('battle.startTimer', { leadInMs: 200 });
+  const l = await live();
+  assert.equal(l.phase, 'buzz_open');
+  assert.ok(l.timer.startsAt > Date.now() - 50);
+
+  const earlyDevice = await executeDeviceBuzz('A');
+  assert.deepEqual(earlyDevice, { accepted: false, reason: 'countdown' });
+  await assert.rejects(cmd('battle.buzz', { side: 'A' }), /1-2-3 countdown/);
+
+  await new Promise((r) => setTimeout(r, 230));
+  const okDevice = await executeDeviceBuzz('B');
+  assert.equal(okDevice.accepted, true);
+  assert.equal(okDevice.side, 'B');
 });

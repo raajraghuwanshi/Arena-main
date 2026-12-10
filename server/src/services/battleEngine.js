@@ -2,9 +2,11 @@ import { Tournament, Battle, Team, Question, AnswerAttempt, getSettings } from '
 import { AppError, assert } from '../utils/errors.js';
 import { idEq, idStr, shuffle, uuid } from '../utils/random.js';
 import { logEvent } from './events.js';
-import { emitFx, emitLeaderboardChanged, broadcastState, runWithDeferredEffects } from './broadcast.js';
+import { emitFx, emitLeaderboardChanged, broadcastState, emitBattleLive, runWithDeferredEffects } from './broadcast.js';
 import { requireActive, finalizeChampion } from './tournamentEngine.js';
 import { scheduleTimer, clearBattleTimer, setExpiryHandler, setClearHandler } from './timer.js';
+
+export const DEFAULT_LEAD_IN_MS = 3000;
 
 let buzzGate = null;
 
@@ -15,6 +17,7 @@ setClearHandler(clearBuzzGate);
 
 function syncBuzzGate(battle) {
   if (battle && battle.status === 'active' && battle.live?.phase === 'buzz_open') {
+    const startsAt = battle.live?.timer?.startsAt ? new Date(battle.live.timer.startsAt).getTime() : 0;
     buzzGate = {
       battleId: idStr(battle._id),
       teamA: idStr(battle.teamA),
@@ -25,6 +28,7 @@ function syncBuzzGate(battle) {
       hintRevealed: !!battle.live.hintRevealed,
       answerRevealed: !!battle.live.answerRevealed,
       answerSeconds: battle.config?.answerSeconds ?? 5,
+      opensAt: startsAt,
       claimed: false,
       claimedSide: null,
       claimedAt: 0,
@@ -41,9 +45,10 @@ function syncBuzzGate(battle) {
  */
 export function claimDeviceBuzz(side) {
   if (!buzzGate) return null;
+  const now = Date.now();
+  if (buzzGate.opensAt && now < buzzGate.opensAt) return { accepted: false, reason: 'countdown' };
   if (buzzGate.claimed) return { accepted: false, reason: 'locked' };
   if (side !== 'A' && side !== 'B') return { accepted: false, reason: 'invalid_side' };
-  const now = Date.now();
   const duration = Math.round(buzzGate.answerSeconds * 1000);
   const endsAtMs = now + duration;
   const teamId = side === 'A' ? buzzGate.teamA : buzzGate.teamB;
@@ -69,7 +74,7 @@ export function claimDeviceBuzz(side) {
       firstBuzzTeam: teamId,
       timeUp: false,
       outcome: null,
-      timer: { kind: 'answer', duration, endsAt: endsAtMs, remainingMs: duration, running: true },
+      timer: { kind: 'answer', duration, startsAt: null, endsAt: endsAtMs, remainingMs: duration, running: true },
     },
   };
 }
@@ -87,7 +92,7 @@ export function claimDeviceBuzz(side) {
  *  resolved ──next──▶ ready (next question)   resolved(last) ──end──▶ finished
  */
 
-const idleTimer = () => ({ kind: null, duration: 0, endsAt: null, remainingMs: 0, running: false });
+const idleTimer = () => ({ kind: null, duration: 0, startsAt: null, endsAt: null, remainingMs: 0, running: false });
 const freshLive = (qIndex = 0) => ({
   phase: 'ready',
   qIndex,
@@ -122,12 +127,14 @@ function expectPhase(battle, phases, msg) {
   }
 }
 
-function setTimer(battle, kind, seconds, endsAtMs = null) {
+function setTimer(battle, kind, seconds, endsAtMs = null, startsAtMs = null) {
   const ms = Math.round(seconds * 1000);
+  const now = Date.now();
   battle.live.timer = {
     kind,
     duration: ms,
-    endsAt: new Date(endsAtMs ?? Date.now() + ms),
+    startsAt: startsAtMs ? new Date(startsAtMs) : null,
+    endsAt: new Date(endsAtMs ?? (startsAtMs ?? now) + ms),
     remainingMs: ms,
     running: true,
   };
@@ -268,13 +275,47 @@ export async function showQuestion(_p, ctx) {
   return {};
 }
 
-export async function startTimer() {
+export async function startTimer({ leadInMs } = {}) {
   const { battle } = await loadLive();
   expectPhase(battle, ['question'], 'Show the question before starting the timer.');
+  const delay = leadInMs === undefined ? DEFAULT_LEAD_IN_MS : Math.min(10000, Math.max(0, Number(leadInMs) || 0));
+  const now = Date.now();
+  const startsAtMs = delay > 0 ? now + delay : null;
   battle.live.phase = 'buzz_open';
   battle.live.stage = 'initial';
-  setTimer(battle, 'buzz', battle.config.buzzSeconds);
-  await save(battle);
+  setTimer(battle, 'buzz', battle.config.buzzSeconds, null, startsAtMs);
+  syncBuzzGate(battle);
+  emitBattleLive({
+    battleId: idStr(battle._id),
+    serverNow: now,
+    live: {
+      phase: 'buzz_open',
+      qIndex: battle.live.qIndex,
+      total: battle.questions?.length ?? 0,
+      stage: 'initial',
+      hintRevealed: !!battle.live.hintRevealed,
+      answerRevealed: !!battle.live.answerRevealed,
+      answeringTeam: null,
+      firstBuzzTeam: null,
+      timeUp: false,
+      outcome: null,
+      timer: {
+        kind: 'buzz',
+        duration: battle.live.timer.duration,
+        startsAt: startsAtMs,
+        endsAt: battle.live.timer.endsAt.getTime(),
+        remainingMs: battle.live.timer.duration,
+        running: true,
+      },
+    },
+  });
+  try {
+    await save(battle);
+  } catch (e) {
+    clearBuzzGate();
+    broadcastState().catch(() => {});
+    throw e;
+  }
   emitFx({ type: 'buzzOpen', stage: 'initial' });
   return {};
 }
@@ -283,8 +324,10 @@ export async function pauseTimer() {
   const { battle } = await loadLive();
   const tm = battle.live.timer;
   assert(tm?.running, 'The timer is not running.');
-  const remaining = Math.max(0, new Date(tm.endsAt).getTime() - Date.now());
-  battle.live.timer = { ...tm.toObject?.() ?? tm, running: false, endsAt: null, remainingMs: remaining };
+  const now = Date.now();
+  const startsAt = tm.startsAt ? new Date(tm.startsAt).getTime() : 0;
+  const remaining = startsAt > now ? tm.duration : Math.max(0, new Date(tm.endsAt).getTime() - now);
+  battle.live.timer = { ...tm.toObject?.() ?? tm, running: false, startsAt: null, endsAt: null, remainingMs: remaining };
   await save(battle);
   emitFx({ type: 'timerPause' });
   return {};
@@ -294,7 +337,7 @@ export async function resumeTimer() {
   const { battle } = await loadLive();
   const tm = battle.live.timer;
   assert(tm && !tm.running && tm.kind && tm.remainingMs > 0 && !battle.live.timeUp, 'There is no paused timer to resume.');
-  battle.live.timer = { ...tm.toObject?.() ?? tm, running: true, endsAt: new Date(Date.now() + tm.remainingMs) };
+  battle.live.timer = { ...tm.toObject?.() ?? tm, running: true, startsAt: null, endsAt: new Date(Date.now() + tm.remainingMs) };
   await save(battle);
   emitFx({ type: 'timerResume' });
   return {};
@@ -329,6 +372,11 @@ export async function buzz({ teamId, side, source = 'host', endsAtMs = null, ski
       409,
       'LOCKED'
     );
+  }
+  const opensAt = battle.live.timer?.startsAt ? new Date(battle.live.timer.startsAt).getTime() : 0;
+  if (battle.live.timer?.running && opensAt > Date.now()) {
+    if (source === 'device') return { accepted: false, reason: 'countdown' };
+    throw new AppError('Wait for the 1-2-3 countdown to finish.', 409, 'COUNTDOWN');
   }
   battle.live.answeringTeam = team;
   battle.live.firstBuzzTeam = team;
